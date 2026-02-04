@@ -124,29 +124,50 @@ def calculate_eye_aspect_ratio(landmarks, eye_indices):
     return ear
 
 def get_gaze_direction(landmarks):
-    """Estimate gaze direction from iris position"""
+    """Track pupil position within the eye socket for vertical gaze"""
     if len(landmarks) < 474:
         return 0.5
     
-    # Left eye landmarks
-    left_eye_top = landmarks[159]
-    left_eye_bottom = landmarks[145]
-    left_eye_left = landmarks[33]
-    left_eye_right = landmarks[133]
+    # Left eye boundaries (white part of eye)
+    left_eye_top = landmarks[159].y      # Top of eye
+    left_eye_bottom = landmarks[145].y   # Bottom of eye
     
-    # Calculate vertical position of pupil relative to eye
-    eye_height = abs(left_eye_top.y - left_eye_bottom.y)
+    # Right eye boundaries  
+    right_eye_top = landmarks[386].y
+    right_eye_bottom = landmarks[374].y
     
-    # Use landmarks around iris center
-    iris_center_y = landmarks[468].y  # Approximate iris center
+    # Iris/pupil center landmarks (the colored part)
+    left_iris_y = landmarks[468].y   # Left iris center
+    right_iris_y = landmarks[473].y  # Right iris center
     
-    # Normalized position (0 = looking down, 1 = looking up)
-    if eye_height > 0:
-        relative_pos = (iris_center_y - left_eye_bottom.y) / eye_height
-        # Invert and clamp
-        return max(0.2, min(0.8, 1 - relative_pos))
+    # Calculate pupil position within the eye socket for each eye
+    left_eye_height = abs(left_eye_bottom - left_eye_top)
+    right_eye_height = abs(right_eye_bottom - right_eye_top)
     
-    return 0.5
+    # Where is the pupil positioned? (0 = top of eye, 1 = bottom of eye)
+    if left_eye_height > 0.01:
+        left_pupil_ratio = (left_iris_y - left_eye_top) / left_eye_height
+    else:
+        left_pupil_ratio = 0.5
+        
+    if right_eye_height > 0.01:
+        right_pupil_ratio = (right_iris_y - right_eye_top) / right_eye_height
+    else:
+        right_pupil_ratio = 0.5
+    
+    # Average both eyes
+    avg_pupil_ratio = (left_pupil_ratio + right_pupil_ratio) / 2
+    
+    # Map to plane position
+    # Pupil at top of eye (ratio ~0.3) = looking up = plane at 0.2
+    # Pupil at center (ratio ~0.5) = looking straight = plane at 0.5  
+    # Pupil at bottom (ratio ~0.7) = looking down = plane at 0.8
+    
+    # Linear mapping with some adjustment
+    plane_position = 0.2 + (avg_pupil_ratio - 0.3) * 1.5
+    
+    # Clamp to safe bounds
+    return max(0.15, min(0.85, plane_position))
 
 def draw_monitoring_ui(frame, time_since_blink, blink_counter):
     """Draw the monitoring interface"""
@@ -382,9 +403,14 @@ while cap.isOpened():
             # Average gaze position
             if len(gaze_history) > 0:
                 target_y = sum(gaze_history) / len(gaze_history)
-                # Smooth movement (only if not jumping)
-                if abs(plane_velocity) < 0.02:
-                    plane_y += (target_y - plane_y) * 0.15
+                # Always apply gaze control, blended with physics
+                # Gaze control overrides gravity gradually
+                gaze_influence = 0.3  # How much gaze affects position
+                plane_y += (target_y - plane_y) * gaze_influence
+                
+                # Dampen velocity when actively looking
+                if abs(target_y - plane_y) > 0.05:
+                    plane_velocity *= 0.7  # Reduce velocity when actively steering
     
     # Game state management
     if not game_active and game_over_state is None:
